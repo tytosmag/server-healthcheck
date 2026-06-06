@@ -16,3 +16,7 @@
 - Конфигурация через `/etc/server-healthcheck.conf`.
 - systemd service + timer (ежедневно 08:00 и при загрузке).
 - Пошаговый `install.sh`, `uninstall.sh`, man-страница (раздел 8).
+
+## [1.0.1] — 2026-06-06
+### Added
+- Логирование msmtp переведено с файла на syslog во избежание отказов из-за AppArmor»
