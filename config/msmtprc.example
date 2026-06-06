@@ -3,12 +3,16 @@
 # Gmail требует App Password (нужен включённый 2FA в аккаунте Google).
 # Создать: Google Account -> Security -> 2-Step Verification -> App passwords.
 # Обычный пароль от аккаунта не подойдёт.
+#
+# Логи в syslog/journald (смотреть: journalctl -t msmtp).
+# Так нет проблем с правами и профилем AppArmor на /var/log/msmtp.log.
+#
 
 defaults
 auth           on
 tls            on
 tls_trust_file /etc/ssl/certs/ca-certificates.crt
-logfile        /var/log/msmtp.log
+syslog         on
 
 account        gmail
 host           smtp.gmail.com

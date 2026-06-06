@@ -71,7 +71,7 @@ defaults
 auth           on
 tls            on
 tls_trust_file /etc/ssl/certs/ca-certificates.crt
-logfile        /var/log/msmtp.log
+syslog         on
 
 account        gmail
 host           smtp.gmail.com
@@ -139,7 +139,7 @@ echo "    Запускаю отчёт в терминал…"; echo
 "$BIN_DST" --terminal || true
 echo
 if command -v msmtp >/dev/null 2>&1 && yesno "Отправить тестовое письмо сейчас (--force)?"; then
-  "$BIN_DST" --force || warn "отправка не удалась — проверьте /var/log/msmtp.log и $MSMTP_DST"
+  "$BIN_DST" --force || warn "отправка не удалась — смотри 'journalctl -t msmtp' и $MSMTP_DST"
 fi
 
 echo
