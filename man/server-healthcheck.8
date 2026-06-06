@@ -1,0 +1,113 @@
+.\" -*- mode: troff; coding: utf-8 -*-
+.TH SERVER-HEALTHCHECK 8 "2026-06-06" "server-healthcheck 1.0.0" "System Administration"
+.SH NAME
+server\-healthcheck \- проверка состояния сервера с отчётом на e\-mail
+.SH SYNOPSIS
+.B server\-healthcheck
+.RI [ РЕЖИМ ]
+.SH DESCRIPTION
+.B server\-healthcheck
+собирает основные показатели здоровья Linux\-сервера (нагрузка, память,
+диски, упавшие systemd\-юниты, обновления, синхронизация времени и др.),
+вычисляет общий статус
+.BR OK ", " WARN " или " CRIT
+и, в зависимости от режима, выводит цветной отчёт в терминал либо отправляет
+HTML\-письмо.
+.PP
+Предназначен для запуска по таймеру systemd (ежедневно и при загрузке), а
+также для ручной проверки администратором.
+.SH MODES
+.TP
+.B (без аргументов)
+Режим таймера. Письмо отправляется
+.B только
+при статусе WARN или CRIT; при OK отправка не выполняется. Используется
+юнитом systemd.
+.TP
+.BR \-t ", " \-\-terminal
+Вывести цветной отчёт в терминал
+.B без
+отправки письма. Код возврата равен статусу:
+.B 0
+\(em OK,
+.B 1
+\(em WARN,
+.B 2
+\(em CRIT \(em что удобно для интеграции с системами мониторинга.
+.TP
+.BR \-f ", " \-\-force
+Отправить письмо
+.B всегда,
+независимо от статуса. Полезно для проверки доставки.
+.TP
+.BR \-V ", " \-\-version
+Показать версию и выйти.
+.TP
+.BR \-h ", " \-\-help
+Показать краткую справку и выйти.
+.SH EXIT STATUS
+В режиме
+.B \-\-terminal
+код возврата отражает общий статус системы:
+.B 0
+(OK),
+.B 1
+(WARN),
+.B 2
+(CRIT).
+.br
+В остальных режимах:
+.B 0
+\(em успех,
+.B 1
+\(em ошибка отправки письма,
+.B 2
+\(em неверный аргумент.
+.SH FILES
+.TP
+.I /usr/local/sbin/server-healthcheck
+Исполняемый скрипт.
+.TP
+.I /etc/server-healthcheck.conf
+Файл конфигурации (адреса почты и пороги WARN/CRIT). Подключается как
+shell\-скрипт; переопределяет значения по умолчанию.
+.TP
+.I /etc/msmtprc
+Конфигурация MTA msmtp для отправки писем.
+.TP
+.I /etc/systemd/system/server-healthcheck.service
+.TQ
+.I /etc/systemd/system/server-healthcheck.timer
+Юниты systemd: запуск ежедневно в 08:00 и при каждой загрузке.
+.SH ENVIRONMENT
+.TP
+.B NO_COLOR
+Если переменная задана, цветной вывод в терминале отключается.
+.TP
+.B SHC_CONF
+Путь к альтернативному файлу конфигурации (по умолчанию
+.IR /etc/server-healthcheck.conf ).
+.SH EXAMPLES
+.TP
+Проверить состояние прямо сейчас, в терминале:
+.B server\-healthcheck \-\-terminal
+.TP
+Проверить, что доставка письма работает:
+.B server\-healthcheck \-\-force
+.TP
+Посмотреть, когда таймер сработает в следующий раз:
+.B systemctl list\-timers server\-healthcheck.timer
+.SH DEPENDENCIES
+coreutils, procps, iproute2 (ss), и MTA:
+.BR msmtp (1)
+(рекомендуется) либо
+.BR sendmail (8).
+.SH SEE ALSO
+.BR systemd.timer (5),
+.BR systemctl (1),
+.BR journalctl (1),
+.BR msmtp (1)
+.SH AUTHOR
+tytosmag
+.SH BUGS
+https://github.com/tytosmag/server\-healthcheck/issues

@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  shellcheck:
+    name: ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # shellcheck предустановлен на образах ubuntu-latest
+      - name: Run ShellCheck
+        run: shellcheck --shell=bash bin/server-healthcheck install.sh uninstall.sh
+
+  syntax:
+    name: Bash syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: bash -n
+        run: |
+          set -e
+          for f in bin/server-healthcheck install.sh uninstall.sh; do
+            echo "Checking: $f"
+            bash -n "$f"
+          done
+
+  manpage:
+    name: Man page
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install groff
+        run: sudo apt-get update -qq && sudo apt-get install -y groff
+      - name: Lint man page (fail on any warning)
+        run: |
+          warns=$(LC_ALL=C.UTF-8 groff -k -man -ww -z -Tutf8 man/server-healthcheck.8 2>&1 || true)
+          if [ -n "$warns" ]; then
+            echo "Man page produced warnings:"
+            echo "$warns"
+            exit 1
+          fi
+          echo "Man page OK — no warnings."

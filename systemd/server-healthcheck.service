@@ -1,0 +1,16 @@
+[Unit]
+Description=Server health check and email report
+Documentation=man:server-healthcheck(8)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/server-healthcheck
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+ProtectHome=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+TimeoutStartSec=120

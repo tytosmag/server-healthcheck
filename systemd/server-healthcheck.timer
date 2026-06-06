@@ -1,0 +1,12 @@
+[Unit]
+Description=Run server health check daily at 08:00 and on every boot
+
+[Timer]
+OnCalendar=*-*-* 08:00:00
+OnBootSec=2min
+Persistent=true
+RandomizedDelaySec=30
+Unit=server-healthcheck.service
+
+[Install]
+WantedBy=timers.target

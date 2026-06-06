@@ -1,0 +1,26 @@
+# /etc/server-healthcheck.conf
+# Конфигурация server-healthcheck. Это файл, подключаемый bash (source),
+# поэтому синтаксис — обычные присваивания shell. Права: 600, владелец root.
+
+# --- Почта ---
+# Куда слать отчёт:
+MAIL_TO="admin@example.com"
+# Отправитель. При релее через Gmail должен совпадать с аккаунтом в msmtprc:
+MAIL_FROM="youraccount@gmail.com"
+
+# --- Пороги (в процентах, если не указано иное) ---
+WARN_DISK=80
+CRIT_DISK=90
+WARN_MEM=80
+CRIT_MEM=90
+WARN_INODE=80
+CRIT_INODE=90
+WARN_SWAP=20
+CRIT_SWAP=60
+
+# load average на одно ядро (float):
+WARN_LOAD=1.0
+CRIT_LOAD=2.0
+
+# Кол-во критических записей journald за 24ч, после которого WARN:
+WARN_JOURNAL_ERR=25

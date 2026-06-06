@@ -1,0 +1,20 @@
+# /etc/msmtprc  —  системный конфиг msmtp (права: chmod 600, owner root)
+#
+# Gmail требует App Password (нужен включённый 2FA в аккаунте Google).
+# Создать: Google Account -> Security -> 2-Step Verification -> App passwords.
+# Обычный пароль от аккаунта не подойдёт.
+
+defaults
+auth           on
+tls            on
+tls_trust_file /etc/ssl/certs/ca-certificates.crt
+logfile        /var/log/msmtp.log
+
+account        gmail
+host           smtp.gmail.com
+port           587
+from           youraccount@gmail.com
+user           youraccount@gmail.com
+password       APP_PASSWORD_16_CHARS
+
+account default : gmail

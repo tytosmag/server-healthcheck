@@ -1,0 +1,299 @@
+#!/usr/bin/env bash
+#
+# server-healthcheck - проверка состояния сервера с отчётом на e-mail.
+# https://github.com/tytosmag/server-healthcheck
+#
+# Режимы:
+#   (без аргументов)   режим таймера: письмо ТОЛЬКО при WARN/CRIT
+#   -t | --terminal    цветной отчёт в терминал, без отправки (exit = статус)
+#   -f | --force       отправить письмо всегда, независимо от статуса
+#   -V | --version     версия
+#   -h | --help        краткая справка (подробно: man 8 server-healthcheck)
+#
+# Лицензия: MIT
+#
+set -uo pipefail
+
+VERSION="1.0.0"
+
+#========================= ЗНАЧЕНИЯ ПО УМОЛЧАНИЮ =====================#
+# Переопределяются в /etc/server-healthcheck.conf (см. config.example)
+MAIL_TO="root@localhost"
+MAIL_FROM="healthcheck@$(hostname -f 2>/dev/null || hostname)"
+
+WARN_DISK=80;   CRIT_DISK=90
+WARN_MEM=80;    CRIT_MEM=90
+WARN_INODE=80;  CRIT_INODE=90
+WARN_SWAP=20;   CRIT_SWAP=60
+WARN_LOAD=1.0;  CRIT_LOAD=2.0      # load average на одно ядро
+WARN_JOURNAL_ERR=25                # критич. записей journald за 24ч до WARN
+
+# Подключить конфиг, если он есть (переопределяет значения выше)
+CONF="${SHC_CONF:-/etc/server-healthcheck.conf}"
+# shellcheck source=/dev/null
+[ -r "$CONF" ] && . "$CONF"
+
+HOST_FQDN="$(hostname -f 2>/dev/null || hostname)"
+#=====================================================================#
+
+usage() {
+  cat <<EOF
+server-healthcheck ${VERSION}
+Проверка состояния сервера с отчётом на e-mail.
+
+Использование:
+  server-healthcheck [РЕЖИМ]
+
+Режимы:
+  (без аргументов)   режим таймера: письмо только при WARN/CRIT
+  -t, --terminal     цветной отчёт в терминал, без отправки
+  -f, --force        отправить письмо всегда
+  -V, --version      показать версию
+  -h, --help         эта справка
+
+Конфиг:  ${CONF}
+Подробно: man 8 server-healthcheck
+EOF
+}
+
+#--------------------------- РЕЖИМ РАБОТЫ ----------------------------#
+MODE="auto"        # auto | terminal | force
+case "${1:-}" in
+  -t|--terminal) MODE="terminal" ;;
+  -f|--force)    MODE="force" ;;
+  -V|--version)  echo "server-healthcheck ${VERSION}"; exit 0 ;;
+  -h|--help)     usage; exit 0 ;;
+  "") ;;
+  *) echo "Неизвестный аргумент: $1 (см. --help)" >&2; exit 2 ;;
+esac
+
+OVERALL=0          # 0=OK, 1=WARN, 2=CRIT
+declare -a R_NAME R_ST R_VAL R_DET     # строки таблицы
+declare -a I_TITLE I_BODY              # информационные блоки
+
+bump() { [ "$1" -gt "$OVERALL" ] && OVERALL="$1"; return 0; }
+
+# name, value, status(0/1/2), detail
+add_row() {
+  bump "$3"
+  R_NAME+=("$1"); R_VAL+=("$2"); R_ST+=("$3"); R_DET+=("${4:-}")
+}
+# title, body(raw)
+add_info() { I_TITLE+=("$1"); I_BODY+=("$2"); }
+
+# Сравнение float через awk -> печатает 0/1/2
+level_pct() {  # value warn crit
+  awk -v v="$1" -v w="$2" -v c="$3" 'BEGIN{ if(v>=c)print 2; else if(v>=w)print 1; else print 0 }'
+}
+
+#--------------------------- ПРОВЕРКИ --------------------------------#
+
+# Uptime / время старта (ребут < 10 мин -> WARN-метка)
+boot_since=$(uptime -s 2>/dev/null)
+boot_epoch=$(date -d "$boot_since" +%s 2>/dev/null || echo 0)
+up_sec=$(( $(date +%s) - boot_epoch ))
+up_human=$(uptime -p 2>/dev/null | sed 's/^up //')
+st=0; [ "$up_sec" -lt 600 ] && st=1
+add_row "Uptime" "${up_human:-?}" "$st" "с ${boot_since:-?}"
+
+# Load average
+cores=$(nproc 2>/dev/null || echo 1)
+read -r l1 l5 l15 _ < /proc/loadavg
+ratio=$(awk -v a="$l1" -v c="$cores" 'BEGIN{printf "%.2f", a/c}')
+st=$(level_pct "$ratio" "$WARN_LOAD" "$CRIT_LOAD")
+add_row "Load average" "${l1} / ${l5} / ${l15}" "$st" "${ratio}/ядро, ${cores} ядер"
+
+# CPU usage (сэмпл /proc/stat за 1 сек)
+cpu_snap() { read -r _ u n s i io ir sr st_ _ _ < /proc/stat; echo "$i $((u+n+s+i+io+ir+sr+st_))"; }
+read -r idle1 tot1 < <(cpu_snap); sleep 1; read -r idle2 tot2 < <(cpu_snap)
+di=$((idle2-idle1)); dt=$((tot2-tot1))
+cpu_pct=$(awk -v d="$di" -v t="$dt" 'BEGIN{ if(t>0)printf "%.1f",(1-d/t)*100; else print 0 }')
+st=$(level_pct "$cpu_pct" 85 95)
+add_row "CPU usage" "${cpu_pct}%" "$st" ""
+
+# RAM
+read -r mtot mused < <(free -m | awk '/^Mem:/{print $2, $3}')
+mem_pct=$(awk -v t="$mtot" -v u="$mused" 'BEGIN{ if(t>0)printf "%.0f",u/t*100; else print 0 }')
+st=$(level_pct "$mem_pct" "$WARN_MEM" "$CRIT_MEM")
+add_row "Memory" "${mused} / ${mtot} MiB (${mem_pct}%)" "$st" ""
+
+# Swap
+read -r stot sused < <(free -m | awk '/^Swap:/{print $2, $3}')
+if [ "${stot:-0}" -gt 0 ]; then
+  swap_pct=$(awk -v t="$stot" -v u="$sused" 'BEGIN{printf "%.0f",u/t*100}')
+  st=$(level_pct "$swap_pct" "$WARN_SWAP" "$CRIT_SWAP")
+  add_row "Swap" "${sused} / ${stot} MiB (${swap_pct}%)" "$st" ""
+else
+  add_row "Swap" "не настроен" 0 ""
+fi
+
+# Диски (место)
+while read -r fs size used _ pcent mount; do
+  p=${pcent%\%}
+  st=$(level_pct "$p" "$WARN_DISK" "$CRIT_DISK")
+  add_row "Disk ${mount}" "${used} / ${size} (${pcent})" "$st" "$fs"
+done < <(df -hP -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null | awk 'NR>1')
+
+# Диски (inodes) — показываем только проблемные
+while read -r fs _ _ _ ipcent mount; do
+  p=${ipcent%\%}; [ "$p" = "-" ] && continue
+  st=$(level_pct "$p" "$WARN_INODE" "$CRIT_INODE")
+  [ "$st" -gt 0 ] && add_row "Inodes ${mount}" "${ipcent} использовано" "$st" "$fs"
+done < <(df -iPh -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null | awk 'NR>1')
+
+# Упавшие systemd-юниты
+if command -v systemctl >/dev/null 2>&1; then
+  failed=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | paste -sd' ' -)
+  if [ -n "$failed" ]; then add_row "Failed units" "$failed" 2 ""
+  else add_row "Failed units" "нет" 0 ""; fi
+fi
+
+# Требуется перезагрузка (Debian/Ubuntu)
+if [ -f /var/run/reboot-required ]; then
+  pkgs=$(paste -sd' ' - < /var/run/reboot-required.pkgs 2>/dev/null)
+  add_row "Reboot required" "ДА" 1 "${pkgs}"
+fi
+
+# Обновления apt
+if command -v apt-get >/dev/null 2>&1; then
+  sim=$(apt-get -s -o Debug::NoLocking=true upgrade 2>/dev/null)
+  upd=$(echo "$sim" | grep -c '^Inst')
+  sec=$(echo "$sim" | grep '^Inst' | grep -ci security)
+  st=0; [ "$upd" -gt 0 ] && st=1; [ "$sec" -gt 0 ] && st=2
+  add_row "APT updates" "${upd} доступно" "$st" "из них security: ${sec}"
+fi
+
+# Синхронизация времени
+if command -v timedatectl >/dev/null 2>&1; then
+  ntp=$(timedatectl show -p NTPSynchronized --value 2>/dev/null)
+  if [ "$ntp" = "yes" ]; then add_row "Time sync (NTP)" "синхронизировано" 0 ""
+  else add_row "Time sync (NTP)" "НЕ синхронизировано" 1 ""; fi
+fi
+
+# Зомби-процессы
+# shellcheck disable=SC2009  # счёт по STAT-полю процесса, pgrep сюда не подходит
+zomb=$(ps -eo stat= 2>/dev/null | grep -c '^Z')
+st=0; [ "$zomb" -gt 0 ] && st=1
+add_row "Zombie processes" "${zomb}" "$st" ""
+
+# Критические записи journald за 24ч
+if command -v journalctl >/dev/null 2>&1; then
+  jerr=$(journalctl -p 3 --since "24 hours ago" --no-pager -q 2>/dev/null | grep -c .)
+  st=0; [ "$jerr" -ge "$WARN_JOURNAL_ERR" ] && st=1
+  add_row "Journal errors (24h)" "${jerr}" "$st" "priority ≤ 3"
+fi
+
+#----------------------- ИНФОРМАЦИОННЫЕ БЛОКИ ------------------------#
+add_info "Слушающие порты" "$(ss -tulnH 2>/dev/null | awk '{printf "%s %s\n",$1,$5}' | sort -u | head -n 25)"
+add_info "Топ процессов по CPU" "$(ps -eo pid,comm,%cpu,%mem --sort=-%cpu 2>/dev/null | head -n 6)"
+add_info "Топ процессов по RAM" "$(ps -eo pid,comm,%cpu,%mem --sort=-%mem 2>/dev/null | head -n 6)"
+if command -v journalctl >/dev/null 2>&1; then
+  le=$(journalctl -p 3 --since "24 hours ago" --no-pager -q 2>/dev/null | tail -n 10)
+  [ -n "$le" ] && add_info "Последние ошибки journald" "$le"
+fi
+
+# Итоговый тег
+case "$OVERALL" in
+  0) TAG="OK";   BANNER="#1a7f37" ;;
+  1) TAG="WARN"; BANNER="#9a6700" ;;
+  2) TAG="CRIT"; BANNER="#cf222e" ;;
+esac
+subject="[${TAG}] Healthcheck ${HOST_FQDN} - $(date '+%Y-%m-%d %H:%M')"
+
+#--------------------------- РЕНДЕР: HTML ----------------------------#
+esc() { sed -e 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+escv() { printf '%s' "$1" | esc; }
+
+render_html() {
+  local rows="" i
+  for i in "${!R_NAME[@]}"; do
+    local c l
+    case "${R_ST[$i]}" in
+      0) l=OK;   c="#1a7f37";; 1) l=WARN; c="#9a6700";; 2) l=CRIT; c="#cf222e";;
+    esac
+    rows+="<tr><td>$(escv "${R_NAME[$i]}")</td><td><b style='color:${c}'>${l}</b></td><td>$(escv "${R_VAL[$i]}")</td><td style='color:#57606a'>$(escv "${R_DET[$i]}")</td></tr>"
+  done
+  local info="" j
+  for j in "${!I_TITLE[@]}"; do
+    info+="<h3>$(escv "${I_TITLE[$j]}")</h3><pre>$(escv "${I_BODY[$j]}")</pre>"
+  done
+  cat <<HTML
+<html><body style='font-family:Arial,Helvetica,sans-serif;color:#1f2328;font-size:14px'>
+<div style='background:${BANNER};color:#fff;padding:14px 18px;border-radius:6px'>
+  <h2 style='margin:0'>[${TAG}] ${HOST_FQDN}</h2>
+  <div style='opacity:.9'>$(date '+%A, %d %B %Y, %H:%M %Z')</div>
+</div>
+<table style='border-collapse:collapse;width:100%;margin-top:16px' cellpadding='8'>
+<tr style='background:#f6f8fa;text-align:left'><th>Параметр</th><th>Статус</th><th>Значение</th><th>Детали</th></tr>
+${rows}
+</table>
+${info}
+<hr style='border:none;border-top:1px solid #d0d7de;margin-top:20px'>
+<div style='color:#8c959f;font-size:12px'>server-healthcheck ${VERSION} на ${HOST_FQDN}</div>
+</body></html>
+HTML
+}
+
+#------------------------- РЕНДЕР: ТЕРМИНАЛ ---------------------------#
+render_terminal() {
+  local B="" D="" RST="" OK="" WN="" CR=""
+  if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    B=$'\e[1m'; D=$'\e[2m'; RST=$'\e[0m'
+    OK=$'\e[32m'; WN=$'\e[33m'; CR=$'\e[31m'
+  fi
+  local bc; case "$OVERALL" in 0) bc="$OK";; 1) bc="$WN";; 2) bc="$CR";; esac
+  local line="════════════════════════════════════════════════════════"
+
+  printf '%s%s%s\n'   "$bc$B" "$line" "$RST"
+  printf '%s %s  -  %s  [%s]%s\n' "$bc$B" "$HOST_FQDN" "$(date '+%Y-%m-%d %H:%M')" "$TAG" "$RST"
+  printf '%s%s%s\n\n' "$bc$B" "$line" "$RST"
+
+  local i col lbl
+  for i in "${!R_NAME[@]}"; do
+    case "${R_ST[$i]}" in
+      0) col="$OK"; lbl="OK  ";; 1) col="$WN"; lbl="WARN";; 2) col="$CR"; lbl="CRIT";;
+    esac
+    printf '  %s%-4s%s  %-22s %-30s %s%s%s\n' \
+      "$col$B" "$lbl" "$RST" "${R_NAME[$i]}" "${R_VAL[$i]}" "$D" "${R_DET[$i]}" "$RST"
+  done
+
+  local j
+  for j in "${!I_TITLE[@]}"; do
+    printf '\n%s%s%s\n' "$B" "${I_TITLE[$j]}" "$RST"
+    printf '%s\n' "${I_BODY[$j]}" | sed 's/^/    /'
+  done
+  printf '\n%sИтог:%s %s[%s]%s\n' "$B" "$RST" "$bc$B" "$TAG" "$RST"
+}
+
+#--------------------------- ОТПРАВКА --------------------------------#
+send_mail() {
+  {
+    echo "From: ${MAIL_FROM}"; echo "To: ${MAIL_TO}"; echo "Subject: ${subject}"
+    echo "MIME-Version: 1.0"; echo "Content-Type: text/html; charset=UTF-8"; echo
+    render_html
+  } | {
+    if command -v msmtp >/dev/null 2>&1;      then msmtp -t
+    elif command -v sendmail >/dev/null 2>&1; then sendmail -t
+    else echo "ERROR: не найден MTA (msmtp/sendmail)" >&2; return 1; fi
+  }
+}
+
+#----------------------------- ЛОГИКА --------------------------------#
+case "$MODE" in
+  terminal)
+    render_terminal
+    exit "$OVERALL"        # 0=OK, 1=WARN, 2=CRIT — удобно для мониторинга
+    ;;
+  force)
+    if send_mail; then echo "Отчёт отправлен на ${MAIL_TO} (статус: ${TAG})"
+    else echo "Ошибка отправки" >&2; exit 1; fi
+    ;;
+  auto)
+    if [ "$OVERALL" -ge 1 ]; then
+      if send_mail; then echo "ВНИМАНИЕ (${TAG}): отчёт отправлен на ${MAIL_TO}"
+      else echo "Ошибка отправки" >&2; exit 1; fi
+    else
+      echo "Статус OK - письмо не отправляется."
+    fi
+    ;;
+esac

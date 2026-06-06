@@ -1,0 +1,5 @@
+*.log
+msmtprc
+server-healthcheck.conf
+*.swp
+.DS_Store
